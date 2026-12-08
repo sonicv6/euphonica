@@ -1,5 +1,6 @@
 use super::{Library, Tag, TagsSection, artist_tag_button::ArtistTagButton};
 use crate::common::ArtistInfo;
+use crate::common::FadingScrolledWindow;
 use crate::meta_providers::models::AlbumMeta;
 use crate::meta_providers::models::MetaSource;
 use crate::utils::format_datetime_local_tz;
@@ -9,7 +10,8 @@ use crate::{
     cache::{Cache, CacheState, Error as CacheError, placeholders::EMPTY_ALBUM_STRING, sqlite},
     client::{ClientState, state::StickersSupportLevel},
     common::{
-        Album, ContentStack, ImageStack, Rating, RowAddButtons, RowDoublePressAction, Song, SongRow,
+        Album, ClassicSongRow, ContentStack, ImageStack, Rating, RowAddButtons, RowDoublePressAction,
+        Song,
     },
     library::{add_to_playlist::AddToPlaylistButton, tag_button::TagButton},
     utils::{format_secs_as_duration, tokio_runtime},
@@ -60,10 +62,6 @@ mod imp {
         pub rating: TemplateChild<Rating>,
         #[template_child]
         pub rating_readout: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub metadata_revealer: TemplateChild<gtk::Revealer>,
-        #[template_child]
-        pub collapse_metadata_btn: TemplateChild<gtk::Button>,
 
         // Wiki display (read-only)
         #[template_child]
@@ -71,7 +69,9 @@ mod imp {
         #[template_child]
         pub add_wiki_btn: TemplateChild<gtk::Button>,
         #[template_child]
-        pub wiki_text: TemplateChild<gtk::TextView>,
+        pub wiki_fader: TemplateChild<FadingScrolledWindow>,
+        #[template_child]
+        pub wiki_text: TemplateChild<gtk::Label>,
         #[template_child]
         pub wiki_link: TemplateChild<gtk::LinkButton>,
         #[template_child]
@@ -367,31 +367,6 @@ mod imp {
                     this.obj().write_tags();
                 }
             ));
-
-            let revealer = self.metadata_revealer.get();
-            revealer
-                .bind_property(
-                    "reveal-child",
-                    &self.collapse_metadata_btn.get(),
-                    "icon-name",
-                )
-                .transform_to(|_, is_revealed: bool| {
-                    Some(
-                        if is_revealed {
-                            "down-symbolic"
-                        } else {
-                            "up-symbolic"
-                        }
-                        .to_value(),
-                    )
-                })
-                .bidirectional()
-                .sync_create()
-                .build();
-
-            self.collapse_metadata_btn.connect_clicked(move |_| {
-                revealer.set_reveal_child(!revealer.is_child_revealed());
-            });
 
             // Add wiki button opens the metadata editor dialog
             self.add_wiki_btn.connect_clicked(clone!(
@@ -906,7 +881,7 @@ impl AlbumContentView {
                                 let wiki_link = this.imp().wiki_link.get();
                                 let wiki_attrib = this.imp().wiki_attrib.get();
                                 this.imp().wiki_stack.show_content();
-                                wiki_text.buffer().set_text(&wiki.content);
+                                wiki_text.set_label(&wiki.content);
                                 if let Some(url) = wiki.url.as_ref() {
                                     wiki_link.set_visible(true);
                                     wiki_link.set_uri(url);
@@ -1148,33 +1123,37 @@ impl AlbumContentView {
         ));
 
         // Set up ListBox — bind directly to song_list (no MultiSelection needed)
-        let window = self.imp().window.upgrade();
         self.imp().content.bind_model(
             Some(&self.imp().song_list),
             clone!(
                 #[weak]
                 library,
                 #[upgrade_or]
-                SongRow::new(None, None, None).into(),
+                ClassicSongRow::new(None, None).into(),
                 move |song_obj| {
                     let song = song_obj
                         .downcast_ref::<Song>()
                         .expect("Must be a common::Song");
-                    let row = SongRow::new(None, window.as_ref(), Some(&library));
-                    row.bind(song);
+                    // Pre-redesign row look (as of Oct 2026).
+                    let row = ClassicSongRow::new(None, None);
                     row.set_index_visible(true);
                     row.set_index(&song.get_track().to_string());
-                    row.set_disc(&song.get_disc().to_string());
                     row.set_thumbnail_visible(false);
 
                     row.set_name(song.get_name());
-                    row.set_first_attrib_text(Some(&song.get_artist_str()));
-                    row.set_duration(Some(&format_secs_as_duration(song.get_duration() as f64)));
+                    row.set_first_attrib_icon_name(Some("music-artist-symbolic"));
+                    let artist = song.get_artist_str();
+                    row.set_first_attrib_text((!artist.is_empty()).then_some(artist));
+
+                    row.set_second_attrib_icon_name(Some("hourglass-symbolic"));
+                    row.set_second_attrib_text(Some(&format_secs_as_duration(
+                        song.get_duration() as f64
+                    )));
 
                     row.set_quality_grade(song.get_quality_grade());
                     let end_widget = RowAddButtons::new(&library);
                     end_widget.set_song(Some(song));
-                    row.set_end_widget(&end_widget.into());
+                    row.set_end_widget(Some(&end_widget.into()));
                     row.into()
                 }
             ),
